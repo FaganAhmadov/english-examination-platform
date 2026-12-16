@@ -1,4 +1,5 @@
 import { requireSupabase } from '../supabase/client';
+import { env } from '../../config/env';
 
 export async function fetchTeacherExams(teacherId) {
   const supabase = requireSupabase();
@@ -63,12 +64,98 @@ export async function fetchExamForBuilder(examId) {
 
 export async function createExamWithDefaultSections(examPayload, userId) {
   const supabase = requireSupabase();
+
+  // 1. Verify active session (refresh if missing or about to expire)
+  let { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+  let activeSession = sessionData?.session ?? null;
+  const isExpiringSoon =
+    activeSession?.expires_at && activeSession.expires_at * 1000 <= Date.now() + 30_000;
+
+  if (!activeSession || isExpiringSoon) {
+    const { data: refreshed, error: refreshErr } = await supabase.auth.refreshSession();
+    if (refreshErr || !refreshed?.session) {
+      console.error('[createExam] Session verification failed:', {
+        sessionErr: sessionErr?.message,
+        refreshErr: refreshErr?.message,
+      });
+      throw new Error('Your session has expired. Please sign out and sign in again.');
+    }
+    activeSession = refreshed.session;
+  }
+
+  // 2. Verify live authenticated user from Supabase Auth
+  const { data: userData, error: userErr } = await supabase.auth.getUser();
+  const authUser = userData?.user;
+  if (userErr || !authUser) {
+    console.error('[createExam] supabase.auth.getUser() failed:', userErr?.message);
+    throw new Error('Unable to verify authenticated user. Please sign in again.');
+  }
+
+  if (userId && userId !== authUser.id) {
+    console.warn('[createExam] Passed userId differed from authUser.id; using authUser.id', {
+      passedUserId: userId,
+      authUserId: authUser.id,
+    });
+  }
+
+  // 3. Verify profile role and status belong to the same authenticated user
+  const { data: profile, error: profileErr } = await supabase
+    .from('profiles')
+    .select('id, role, status')
+    .eq('id', authUser.id)
+    .single();
+
+  if (profileErr || !profile) {
+    console.error('[createExam] Profile lookup failed:', profileErr?.message);
+    throw new Error('Could not verify your teacher profile. Please contact an administrator.');
+  }
+
+  if (profile.status !== 'active') {
+    throw new Error(`Your account status is "${profile.status}". Only active accounts can create examinations.`);
+  }
+
+  if (!['teacher', 'admin'].includes(profile.role)) {
+    throw new Error(`Your current role is "${profile.role}". Teacher or Admin role is required.`);
+  }
+
+  const supabaseHost = (() => {
+    try {
+      return new URL(env.supabaseUrl).hostname;
+    } catch {
+      return env.supabaseUrl;
+    }
+  })();
+
+  console.info('[createExam] Verified auth context:', {
+    supabaseHost,
+    authUserId: authUser.id,
+    createdBy: authUser.id,
+    profileRole: profile.role,
+    profileStatus: profile.status,
+    hasAccessToken: Boolean(activeSession?.access_token),
+  });
+
+  // 4. Insert exam with verified authUser.id
   const { data: exam, error } = await supabase
     .from('exams')
-    .insert({ ...examPayload, created_by: userId })
+    .insert({ ...examPayload, created_by: authUser.id })
     .select()
     .single();
-  if (error) throw error;
+
+  if (error) {
+    console.error('[createExam] Insert failed:', {
+      code: error.code,
+      message: error.message,
+      details: error.details,
+      hint: error.hint,
+      supabaseHost,
+      authUserId: authUser.id,
+      profileRole: profile.role,
+    });
+    throw new Error(
+      `${error.message} (Project: ${supabaseHost}, User: ${authUser.id}, Role: ${profile.role})`
+    );
+  }
 
   const mode = exam.exam_mode;
   const sectionsToCreate = [];

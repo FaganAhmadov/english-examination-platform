@@ -37,16 +37,44 @@ export function AuthProvider({ children }) {
 
     let active = true;
 
-    supabase.auth.getSession().then(async ({ data }) => {
+    async function initSession() {
+      const { data, error } = await supabase.auth.getSession();
       if (!active) return;
-      const currentSession = data?.session ?? null;
-      setSession(currentSession);
-      setUser(currentSession?.user ?? null);
-      if (currentSession?.user?.id) {
-        await loadProfile(currentSession.user.id);
+
+      if (error || !data?.session) {
+        setSession(null);
+        setUser(null);
+        setProfile(null);
+        setLoading(false);
+        return;
       }
+
+      let currentSession = data.session;
+      // Verify the cached session against Supabase Auth server (prevents stale/expired JWTs)
+      const { data: userData, error: userError } = await supabase.auth.getUser();
+      if (!active) return;
+
+      if (userError || !userData?.user) {
+        const { data: refreshed, error: refreshError } = await supabase.auth.refreshSession();
+        if (!active) return;
+        if (refreshError || !refreshed?.session?.user) {
+          console.warn('[AuthContext] Stale session cleared:', userError?.message || refreshError?.message);
+          setSession(null);
+          setUser(null);
+          setProfile(null);
+          setLoading(false);
+          return;
+        }
+        currentSession = refreshed.session;
+      }
+
+      setSession(currentSession);
+      setUser(userData?.user ?? currentSession.user);
+      await loadProfile((userData?.user ?? currentSession.user).id);
       if (active) setLoading(false);
-    });
+    }
+
+    initSession();
 
     const { data: listener } = supabase.auth.onAuthStateChange(async (_event, newSession) => {
       if (!active) return;

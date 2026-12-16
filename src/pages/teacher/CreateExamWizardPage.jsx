@@ -32,6 +32,7 @@ export function CreateExamWizardPage() {
     manual_evaluation_enabled: true,
   });
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
 
   const handleModeChange = (mode) => {
     const defaults = {
@@ -53,12 +54,14 @@ export function CreateExamWizardPage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!form.title.trim()) return;
+    setSubmitError('');
     setSubmitting(true);
     try {
-      const exam = await createExamWithDefaultSections(form, user.id);
+      const exam = await createExamWithDefaultSections(form, user?.id);
       toast.success('Draft examination created', 'Now add Listening, Reading, and Writing content.');
       navigate(`/teacher/exams/${exam.id}/builder`);
     } catch (err) {
+      setSubmitError(err.message || 'Could not create examination');
       toast.error('Could not create examination', err.message);
     } finally {
       setSubmitting(false);
@@ -232,6 +235,12 @@ export function CreateExamWizardPage() {
               </label>
             </div>
           </div>
+
+          {submitError && (
+            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+              {submitError}
+            </div>
+          )}
 
           <div className="flex justify-end pt-4 border-t border-slate-200">
             <Button type="submit" loading={submitting}>
